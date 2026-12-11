@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
+import { findImageSizePreset, imageAspectRatios, imageSizePresets } from "@/lib/image-size";
+import { parsePixelSize } from "@/lib/media-size";
 import type { AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
@@ -13,25 +15,16 @@ const qualityOptions = [
     { value: "low", labelKey: "low" },
 ];
 const DIMENSION_STEP = 16;
-
-const aspectOptions = [
-    { value: "1:1", label: "1:1", width: 1024, height: 1024, icon: "square" },
-    { value: "3:2", label: "3:2", width: 1536, height: 1024, icon: "landscape" },
-    { value: "2:3", label: "2:3", width: 1024, height: 1536, icon: "portrait" },
-    { value: "4:3", label: "4:3", width: 1360, height: 1024, icon: "landscape" },
-    { value: "3:4", label: "3:4", width: 1024, height: 1360, icon: "portrait" },
-    { value: "16:9", label: "16:9", width: 1824, height: 1024, icon: "landscape" },
-    { value: "9:16", label: "9:16", width: 1024, height: 1824, icon: "portrait" },
-    { value: "1:1-2k", label: "1:1(2k)", size: "2048x2048", width: 2048, height: 2048, icon: "square" },
-    { value: "16:9-2k", label: "16:9(2k)", size: "2048x1152", width: 2048, height: 1152, icon: "landscape" },
-    { value: "9:16-2k", label: "9:16(2k)", size: "1152x2048", width: 1152, height: 2048, icon: "portrait" },
-    { value: "16:9-4k", label: "16:9(4k)", size: "3840x2160", width: 3840, height: 2160, icon: "landscape" },
-    { value: "9:16-4k", label: "9:16(4k)", size: "2160x3840", width: 2160, height: 3840, icon: "portrait" },
-    { value: "auto", label: "auto", width: 0, height: 0, icon: "auto" },
-];
+const canvasDropdownProps = {
+    classNames: { popup: { root: "canvas-image-size-dropdown" } },
+    styles: { popup: { root: { zIndex: 1301 } } },
+} as const;
 
 export const imageQualityOptions = qualityOptions.map((item) => ({ value: item.value, get label() { return i18n.t(`settingsPanels.common.${item.labelKey}`); } }));
-export const imageAspectOptions = aspectOptions.map((item) => ({ value: item.size || item.value, label: item.label }));
+export const imageAspectOptions = [
+    ...imageSizePresets.map(({ ratio, resolution, size }) => ({ value: size, label: `${ratio} (${resolution})` })),
+    { value: "auto", get label() { return i18n.t("settingsPanels.common.auto"); } },
+];
 
 type ImageSettingsPanelProps = {
     config: AiConfig;
@@ -49,49 +42,68 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
     const quality = config.quality || "auto";
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
-    const activeSize = config.size || "auto";
+    const activeSize = config.size.trim().toLowerCase() || "auto";
     const transparentBackground = config.background === "transparent";
-    const selectedAspect = aspectOptions.find((item) => (item.size || item.value) === activeSize || item.value === activeSize);
-    const dimensions = readSizeDimensions(activeSize, selectedAspect || aspectOptions[0]);
-    const selectAspect = (value: string) => {
-        const option = aspectOptions.find((item) => item.value === value);
-        onConfigChange("size", option?.size || option?.value || "auto");
+    const preset = findImageSizePreset(activeSize);
+    const selectedSize = preset?.size ?? activeSize;
+    const pixels = parsePixelSize(selectedSize);
+    const selectedRatio = preset?.ratio ?? (pixels ? formatAspectRatio(pixels.width, pixels.height) : activeSize);
+    const hasPresetRatio = imageAspectRatios.includes(selectedRatio);
+    const ratioOptions = imageAspectRatios.map((value) => ({ value, label: value }));
+    if (!hasPresetRatio && selectedRatio !== "auto") ratioOptions.push({ value: selectedRatio, label: selectedRatio });
+    ratioOptions.push({ value: "auto", label: t("settingsPanels.common.auto") });
+
+    const resolutionOptions: Array<{ value: string; label: string; dimensions: string }> = imageSizePresets
+        .filter(({ ratio }) => ratio === selectedRatio)
+        .map(({ size, resolution }) => ({ value: size, label: resolution, dimensions: size.replace("x", " × ") }));
+    if (!preset) resolutionOptions.unshift({ value: activeSize, label: t(activeSize === "auto" ? "settingsPanels.common.auto" : "settingsPanels.image.custom"), dimensions: pixels ? `${pixels.width} × ${pixels.height}` : "" });
+
+    const selectRatio = (ratio: string) => {
+        const nextPreset = imageSizePresets.find((item) => item.ratio === ratio && item.resolution === (preset?.resolution ?? "1K"));
+        if (nextPreset || ratio === "auto") onConfigChange("size", nextPreset?.size ?? "auto");
     };
+    const fallbackDimension = activeSize === "auto" ? 0 : 1024;
+    const dimensions = pixels ?? { width: fallbackDimension, height: fallbackDimension };
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
         const width = key === "width" ? next : dimensions.width;
         const height = key === "height" ? next : dimensions.height;
         onConfigChange("size", `${alignDimension(width, snapDimensionToStep)}x${alignDimension(height, snapDimensionToStep)}`);
     };
+    const workbench = variant === "workbench";
+    const selectSize = workbench ? "large" : "middle";
+    const dropdownProps = workbench ? undefined : canvasDropdownProps;
+    const sizeSettings = (
+        <>
+            <SelectSetting title={t("settingsPanels.image.aspectRatio")} color={theme.node.muted}>
+                <Select {...dropdownProps} className="w-full" size={selectSize} aria-label={t("settingsPanels.image.aspectRatio")} value={selectedRatio} options={ratioOptions} onChange={selectRatio} />
+            </SelectSetting>
+            <SelectSetting title={t("settingsPanels.image.resolution")} color={theme.node.muted}>
+                <Select
+                    {...dropdownProps}
+                    className="w-full"
+                    size={selectSize}
+                    aria-label={t("settingsPanels.image.resolution")}
+                    value={selectedSize}
+                    options={resolutionOptions}
+                    disabled={!hasPresetRatio}
+                    popupMatchSelectWidth={190}
+                    optionRender={({ data }) => <SelectOptionLabel primary={data.label} secondary={data.dimensions} />}
+                    onChange={(value) => onConfigChange("size", value)}
+                />
+            </SelectSetting>
+        </>
+    );
 
-    if (variant === "workbench") {
-        const aspectSelectOptions = aspectOptions.map((item) => ({
-            value: item.size || item.value,
-            label: <SelectOptionLabel primary={item.icon === "auto" ? t("settingsPanels.common.auto") : item.label.replace(/\([^)]*\)$/, "")} secondary={item.width && item.height ? `${item.width} × ${item.height}` : t("settingsPanels.image.adaptiveResolution")} />,
-        }));
-        if (!aspectSelectOptions.some((item) => item.value === activeSize)) aspectSelectOptions.unshift({ value: activeSize, label: <SelectOptionLabel primary={formatAspectRatio(dimensions.width, dimensions.height)} secondary={`${dimensions.width} × ${dimensions.height}`} /> });
-
+    if (workbench) {
         return (
             <ImageSettingsTheme theme={theme}>
                 <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
                     {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.image.title")}</div> : null}
-                    <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        {sizeSettings}
                         <SelectSetting title={t("settingsPanels.image.quality")} color={theme.node.muted}>
                             <Select className="w-full" size="large" value={quality} options={qualityOptions.map((item) => ({ value: item.value, label: t(`settingsPanels.common.${item.labelKey}`) }))} onChange={(value) => onConfigChange("quality", value)} />
-                        </SelectSetting>
-                        <SelectSetting title={t("settingsPanels.image.aspectRatio")} color={theme.node.muted}>
-                            <Select
-                                className="w-full"
-                                size="large"
-                                value={activeSize}
-                                options={aspectSelectOptions}
-                                popupMatchSelectWidth={190}
-                                labelRender={({ value }) => {
-                                    const item = aspectOptions.find((option) => (option.size || option.value) === value);
-                                    return item ? (item.icon === "auto" ? t("settingsPanels.common.auto") : item.label.replace(/\([^)]*\)$/, "")) : formatAspectRatio(dimensions.width, dimensions.height);
-                                }}
-                                onChange={(value) => onConfigChange("size", value)}
-                            />
                         </SelectSetting>
                         <SelectSetting title={t("settingsPanels.image.count")} color={theme.node.muted}>
                             <Select className="w-full" size="large" value={String(count)} options={Array.from({ length: maxCount }, (_, index) => ({ value: String(index + 1), label: t("settingsPanels.image.images", { count: index + 1 }) }))} onChange={(value) => onConfigChange("count", value)} />
@@ -121,10 +133,12 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 onMouseDown={(event) => {
                     event.stopPropagation();
                     if (event.target instanceof HTMLInputElement) return;
-                    if (document.activeElement instanceof HTMLInputElement && event.currentTarget.contains(document.activeElement)) document.activeElement.blur();
+                    const activeInput = document.activeElement;
+                    if (activeInput instanceof HTMLInputElement && activeInput.type === "number" && event.currentTarget.contains(activeInput)) activeInput.blur();
                 }}
             >
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.image.title")}</div> : null}
+                <div className="grid grid-cols-2 gap-3">{sizeSettings}</div>
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.quality")}</SettingTitle>
                     <div className="grid grid-cols-4 gap-2.5">
@@ -151,24 +165,6 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <DimensionInput prefix="W" value={dimensions.width} disabled={activeSize === "auto"} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("width", value)} />
                         <span className="text-lg opacity-45">↔</span>
                         <DimensionInput prefix="H" value={dimensions.height} disabled={activeSize === "auto"} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
-                    </div>
-                </div>
-                <div className="space-y-2.5">
-                    <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
-                    <div className="grid grid-cols-4 gap-2.5">
-                        {aspectOptions.map((item) => (
-                            <button
-                                key={item.value}
-                                type="button"
-                                className="flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border bg-transparent text-sm transition hover:opacity-80"
-                                style={{ borderColor: selectedAspect?.value === item.value ? theme.node.text : theme.node.stroke, background: "transparent", color: theme.node.text }}
-                                onMouseDown={(event) => event.stopPropagation()}
-                                onClick={() => selectAspect(item.value)}
-                            >
-                                <AspectIcon type={item.icon} width={item.width} height={item.height} color={theme.node.text} />
-                                <span>{item.label}</span>
-                            </button>
-                        ))}
                     </div>
                 </div>
                 <div className="flex items-center justify-between gap-3">
@@ -216,7 +212,8 @@ export function imageQualityLabel(value: string) {
 }
 
 export function imageSizeLabel(size: string) {
-    return aspectOptions.find((item) => (item.size || item.value) === size || item.value === size)?.label || size;
+    const preset = findImageSizePreset(size);
+    return preset ? `${preset.ratio} (${preset.resolution})` : size === "auto" ? i18n.t("settingsPanels.common.auto") : size;
 }
 
 function OptionPill({ selected, theme, onClick, children }: { selected: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode }) {
@@ -279,18 +276,6 @@ function CountInput({ value, max, theme, onChange }: { value: number; max: numbe
     );
 }
 
-function AspectIcon({ type, width, height, color }: { type: string; width: number; height: number; color: string }) {
-    if (type === "auto") return null;
-    const ratio = width / Math.max(1, height);
-    const boxWidth = ratio >= 1 ? 24 : Math.max(10, 24 * ratio);
-    const boxHeight = ratio >= 1 ? Math.max(10, 24 / ratio) : 24;
-    return (
-        <span className="grid h-7 w-9 place-items-center">
-            <span className="border-2" style={{ width: boxWidth, height: boxHeight, borderColor: color }} />
-        </span>
-    );
-}
-
 function SettingTitle({ children, color }: { children: string; color: string }) {
     return (
         <div className="text-xs font-medium" style={{ color }}>
@@ -315,14 +300,6 @@ function SelectOptionLabel({ primary, secondary }: { primary: string; secondary:
             <span className="shrink-0 text-[11px] opacity-55">{secondary}</span>
         </span>
     );
-}
-
-function readSizeDimensions(size: string, fallback: { width: number; height: number }) {
-    const match = size?.match(/^(\d+)x(\d+)$/);
-    return {
-        width: match ? Number(match[1]) : fallback.width,
-        height: match ? Number(match[2]) : fallback.height,
-    };
 }
 
 function alignDimension(value: number, enabled: boolean) {

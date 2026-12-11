@@ -6,6 +6,8 @@ import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { nanoid } from "nanoid";
 import { dataUrlToFile } from "@/lib/image-utils";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
+import { findImageSizePreset } from "@/lib/image-size";
+import { parsePixelSize } from "@/lib/media-size";
 import { imageToDataUrl } from "@/services/image-storage";
 import type { ReferenceImage } from "@/types/image";
 
@@ -172,12 +174,6 @@ function parseImageRatio(value: string) {
     return ratio;
 }
 
-function parseImageDimensions(value: string) {
-    const match = value.match(/^(\d+)x(\d+)$/i);
-    if (!match) return null;
-    return { width: Number(match[1]), height: Number(match[2]) };
-}
-
 function validateImageSize(width: number, height: number) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error(apiText("positiveImageDimensions"));
     if (width % IMAGE_SIZE_STEP !== 0 || height % IMAGE_SIZE_STEP !== 0) throw new Error(apiText("imageDimensionStep"));
@@ -190,7 +186,7 @@ function validateImageSize(width: number, height: number) {
 function resolveRequestSize(quality: string | undefined, size: string) {
     const value = size.trim();
     if (!value || value.toLowerCase() === "auto") return undefined;
-    const dimensions = parseImageDimensions(value);
+    const dimensions = parsePixelSize(findImageSizePreset(value)?.size ?? value);
     if (dimensions) {
         validateImageSize(dimensions.width, dimensions.height);
         return `${dimensions.width}x${dimensions.height}`;
@@ -201,10 +197,11 @@ function resolveRequestSize(quality: string | undefined, size: string) {
 
 function resolveGeminiImageConfig(config: AiConfig) {
     const value = config.size.trim();
-    const dimensions = parseImageDimensions(value);
+    const preset = findImageSizePreset(value);
+    const dimensions = parsePixelSize(value);
     const ratio = dimensions ? `${dimensions.width}:${dimensions.height}` : value;
-    const aspectRatio = value && value.toLowerCase() !== "auto" ? closestGeminiAspectRatio(ratio) : undefined;
-    const imageSize = supportsGeminiImageSize(config.model) ? resolveGeminiImageSize(config.quality, dimensions) : undefined;
+    const aspectRatio = preset?.ratio ?? (value && value.toLowerCase() !== "auto" ? closestGeminiAspectRatio(ratio) : undefined);
+    const imageSize = supportsGeminiImageSize(config.model) ? (preset?.resolution ?? resolveGeminiImageSize(config.quality, dimensions)) : undefined;
     const image = { ...(aspectRatio ? { aspectRatio } : {}), ...(imageSize ? { imageSize } : {}) };
     return Object.keys(image).length ? { imageConfig: image } : {};
 }

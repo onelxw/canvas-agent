@@ -1,6 +1,7 @@
 import axios, { type AxiosRequestConfig } from "axios";
 
 import i18n from "@/i18n";
+import { imageSizePresets } from "@/lib/image-size";
 import { buildApiUrl, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
 type RequestOptions = { signal?: AbortSignal };
@@ -325,12 +326,12 @@ return await generateImage({
             label: i18n.t("modelPlugin.templates.gemini"),
             script: `/**
  * Gemini image generation via models/{model}:generateContent.
- * Reference images go into parts.inline_data. size maps to aspectRatio; quality maps to imageSize.
+ * Reference images go into parts.inline_data. Preset ratio and resolution map to imageConfig.
  * @param {string} prompt
  * @param {string[]} images - reference images as data URLs
  * @param {object} params
- * @param {string} params.size - "1024x1024", "16:9", "auto", etc.; sent as aspectRatio
- * @param {string} params.quality - "low" | "medium" | "high"; sent as imageSize 1K/2K/4K
+ * @param {string} [params.size] - pixel size, e.g. "2160x3840"
+ * @param {string} [params.quality] - "low" | "medium" | "high", used when no preset resolution is set
  * @param {number} params.count - number of generateContent calls
  * @param {string} model
  * @param {string} baseUrl
@@ -364,8 +365,10 @@ async function generateImage({
     }
   }
 
+  const preset = {
+${imageSizePresets.map(({ size, ratio, resolution }) => `    "${size}": { ratio: "${ratio}", resolution: "${resolution}" },`).join("\n")}
+  }[size];
   const aspectRatioMap = {
-    "1024x1024": "1:1",
     "1280x720": "16:9",
     "720x1280": "9:16",
     "1536x1024": "3:2",
@@ -376,14 +379,11 @@ async function generateImage({
     medium: "2K",
     high: "4K",
   };
-  let aspectRatio = "1:1";
-  if (size && size !== "auto") {
+  let aspectRatio = preset?.ratio || "1:1";
+  if (!preset && size && size !== "auto") {
     aspectRatio = aspectRatioMap[size] || size;
   }
-  let imageSize = "1K";
-  if (imageSizeMap[quality]) {
-    imageSize = imageSizeMap[quality];
-  }
+  const imageSize = preset?.resolution || imageSizeMap[quality] || "1K";
   const n = Number(count) || 1;
   const urls = [];
 
